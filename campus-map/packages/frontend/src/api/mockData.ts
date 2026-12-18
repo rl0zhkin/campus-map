@@ -21,7 +21,7 @@ import type {
 } from '@campus-map/shared';
 
 /** Центр кампуса для mock-данных (используется как «моё местоположение» в демо). */
-export const CAMPUS_CENTER: PointDto = { lat: 55.9305, lon: 37.789 };
+export const CAMPUS_CENTER: PointDto = { lat: 56.872211, lon: 53.174800 };
 
 export const MOCK_IDS = {
   users: {
