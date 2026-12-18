@@ -43,17 +43,17 @@ package "Серверная подсистема" as BE {
 
 package "Хранилища" as ST {
   database "PostgreSQL\n+ PostGIS" as PG
-  database "Фото и планы\nэтажей (S3)" as FILES
+  database "Фото и планы\nэтажей (диск)" as FILES
 }
 
-cloud "OpenStreetMap\nтайлы · Nominatim" as OSM
+cloud "OpenStreetMap\nтайлы" as OSM
 
 U --> CL
 CL --> GW : HTTPS REST
 CL <--> RT : WSS
 GW --> BE
 BE --> ST
-MAP ..> OSM : тайлы, геокодер
+MAP ..> OSM : тайлы
 @enduml
 ```
 
@@ -92,9 +92,9 @@ skinparam defaultFontName "Segoe UI"
 - **Клиент:** React Native для iOS/Android, React для веба.
 - **Бэкенд:** Node.js + NestJS, REST API.
 - **Realtime:** WebSocket.
-- **Карта:** OpenStreetMap (тайлы) + Leaflet (веб и WebView на мобильных), собственный слой этажных планов; геокодер — Nominatim, поиск по кампусу — PostGIS.
+- **Карта:** OpenStreetMap (тайлы) + Leaflet (веб и WebView на мобильных), собственный слой этажных планов; поиск по кампусу — PostGIS, внешний геокодер не используется.
 - **Данные:** PostgreSQL + PostGIS, полнотекстовый поиск средствами PostgreSQL.
-- **Файлы:** S3-совместимое хранилище для фото и планов этажей.
+- **Файлы:** локальное файловое хранилище на диске бэкенда (каталог `uploads`); загрузка и выдача — по подписанным HMAC-ссылкам.
 
 ## Диаграмма вариантов использования
 
@@ -550,7 +550,7 @@ interface PublicProfileDto extends UserBriefDto {
 
 interface MarkerPhotoDto {
   id: Uuid;
-  url: string;                   // подписанная CDN-ссылка, TTL 1 ч
+  url: string;                   // подписанная HMAC-ссылка, TTL 1 ч
   sort_order: number;
 }
 
@@ -696,6 +696,7 @@ interface AuthResult {
 | `GET /users/me` | Свой профиль целиком (`MeDto`) | авторизован |
 | `PATCH /users/me` | Профиль, аватар, приватность (FR-03, FR-04) | автор |
 | `GET /users/{id}` | Публичный профиль (`PublicProfileDto`) | авторизован |
+| `PATCH /users/{id}/role` | Смена роли пользователя (`UserBriefDto`) | админ |
 
 ```json
 // PATCH /users/me
@@ -737,11 +738,13 @@ interface AuthResult {
 
 ### Загрузка файлов
 
-Двухшаговая схема: клиент получает предподписанный URL, заливает файл напрямую в S3, затем передаёт `storage_key` в теле создания/редактирования сущности.
+Двухшаговая схема: клиент получает подписанный URL, заливает файл методом `PUT` на диск бэкенда, затем передаёт `storage_key` в теле создания/редактирования сущности.
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
 | `POST /uploads/presign` | `{ purpose, content_type, size_bytes }` | `{ upload_url, method: "PUT", storage_key, expires_at, max_size_bytes }` |
+| `PUT /uploads/local/{token}` | бинарное тело файла, `Content-Type` из presign | `{ ok: true }` (без авторизации, подпись в токене) |
+| `GET /uploads/files/{token}` | — | поток файла, `Content-Type` по расширению (без авторизации, подпись в токене) |
 
 | `purpose` | Ограничения | Кто |
 |---|---|---|
@@ -749,7 +752,7 @@ interface AuthResult {
 | `avatar` | `image/jpeg \| png \| webp`, ≤ 2 МБ | студент |
 | `floor_plan` | `image/png \| image/svg+xml \| application/pdf`, ≤ 10 МБ (FR-20) | админ |
 
-Сервер проверяет существование и размер объекта в S3 перед сохранением метки; при расхождении — `422 PHOTO_NOT_UPLOADED`.
+Сервер проверяет существование и размер файла на диске перед сохранением метки; при расхождении — `422 PHOTO_NOT_UPLOADED`. Ссылки подписаны HMAC: токен загрузки живёт 15 минут, токен чтения файла — 1 час.
 
 ### Метки
 
@@ -834,6 +837,7 @@ interface AuthResult {
 | Метод и путь | Назначение | Тело | FR |
 |---|---|---|---|
 | `GET /markers/{id}/comments` | Корневые комментарии треда + `replies_count` | `limit`, `cursor` | FR-15 |
+| `GET /comments/{id}` | Один комментарий (`CommentDto`) | — | FR-15 |
 | `GET /comments/{id}/replies` | Ответы на комментарий | `limit`, `cursor` | FR-15 |
 | `POST /markers/{id}/comments` | Новый комментарий или ответ | `{ text, parent_id? }` | FR-15 |
 | `DELETE /comments/{id}` | Мягкое удаление, дети скрываются, но сохраняются | — | FR-15, FR-18 |
@@ -994,6 +998,7 @@ interface UsersService {
   me(viewer: Viewer): Promise<MeDto>;
   updateMe(viewer: Viewer, patch: UpdateProfileInput): Promise<MeDto>;
   publicProfile(id: Uuid): Promise<PublicProfileDto>;
+  changeRole(viewer: Viewer, id: Uuid, role: Role): Promise<UserBriefDto>;
 }
 
 interface GeoService {
@@ -1002,7 +1007,7 @@ interface GeoService {
   rooms(floorId: Uuid): Promise<RoomDto[]>;
   pois(query: { bbox?: string; building_id?: Uuid; floor_id?: Uuid; category?: string }
        & PageQuery): Promise<Page<PoiDto>>;
-  search(q: string, limit: number): Promise<SearchResultDto[]>;
+  search(q: string, limit: number): Promise<Page<SearchResultDto>>;
 }
 
 interface UploadsService {
@@ -1036,6 +1041,7 @@ interface CreateMarkerCommand {
 
 interface CommentsService {
   list(markerId: Uuid, query: PageQuery, viewer: Viewer): Promise<Page<CommentDto>>;
+  get(commentId: Uuid, viewer: Viewer): Promise<CommentDto>;
   replies(commentId: Uuid, query: PageQuery, viewer: Viewer): Promise<Page<CommentDto>>;
   create(markerId: Uuid, cmd: { text: string; parent_id?: Uuid },
          viewer: Viewer): Promise<CommentDto>;
@@ -1063,11 +1069,21 @@ interface NotificationsService {
   markAllRead(viewer: Viewer): Promise<void>;
 }
 
+interface RealtimeService {
+  publish<T extends RealtimeEventType>(type: T, rooms: RealtimeRoom[],
+          payload: RealtimeEventPayload<T>): Promise<DomainEvent<T>>;
+  onEvent(listener: (event: DomainEvent) => void): () => void;
+  resume(sinceSeq: number): Promise<ResumeResult>;
+}
+
 interface RealtimeGateway {
   issueTicket(viewer: Viewer): Promise<{ ticket: string; expires_in: number }>;
-  publish(event: DomainEvent): Promise<void>;
-  connect(ticket: string, socket: Socket): Promise<void>;
+  connect(ticket: string, socket: RealtimeSocket): Promise<void>;
 }
+
+type ResumeResult =
+  | { kind: 'events'; events: DomainEvent[] }
+  | { kind: 'resync_required'; last_available_seq: number };
 
 interface DomainEvent<T = unknown> {
   id: string;
@@ -1079,7 +1095,7 @@ interface DomainEvent<T = unknown> {
 }
 ```
 
-`Socket` — WebSocket-соединение (библиотека `ws` или Socket.IO), здесь показан усечённо: методы `send`, `close`, `on` и хранение набора комнат.
+`RealtimeService` сохраняет событие в таблице `realtime_events` (монотонный `seq` для `resume`) и передаёт его локальным подписчикам. WebSocket-шлюз подписывается на поток через `onEvent` и доставляет события по комнатам. `RealtimeSocket` — транспортный интерфейс соединения (библиотека `ws`): методы `send`, `close`, `on` и набор комнат.
 
 ### Коды ошибок
 
@@ -1099,7 +1115,7 @@ interface DomainEvent<T = unknown> {
 | 422 | `WEAK_PASSWORD` | пароль короче 8 символов или совпадает с username (FR-02) |
 | 422 | `TYPE_IMMUTABLE` | попытка изменить тип метки (FR-09) |
 | 422 | `PARENT_MARKER_MISMATCH` | `parent_id` относится к комментарию другой метки |
-| 422 | `PHOTO_NOT_UPLOADED` | `storage_key` не найден в S3 или превышает лимит |
+| 422 | `PHOTO_NOT_UPLOADED` | `storage_key` не найден на диске или превышает лимит |
 | 423 | `ACCOUNT_LOCKED` | 5 неверных попыток входа, блокировка 15 мин (FR-02) |
 | 429 | `CAPTCHA_REQUIRED` | ≥ 100 попыток входа в минуту с IP (NFR-05) |
 | 429 | `RATE_LIMITED` | превышен общий лимит запросов |
@@ -1132,7 +1148,7 @@ interface DomainEvent<T = unknown> {
 | FR-05 | `GET /buildings`, `GET /pois`, `GET /markers?bbox=` |
 | FR-06 | `GET /search` |
 | FR-07 | `GET /markers?near=&radius=` |
-| FR-09, FR-10, FR-11 | `POST /uploads/presign`, `POST /markers`, `PATCH /markers/{id}` |
+| FR-09, FR-10, FR-11 | `POST /uploads/presign`, `PUT /uploads/local/{token}`, `POST /markers`, `PATCH /markers/{id}` |
 | FR-12 | `POST /realtime/ticket`, WS `marker.created`, `resume` |
 | FR-13 | `GET /markers?type=&from=&to=` |
 | FR-14 | `GET /markers/{id}` + deep link `https://campus-map.ru/m/{id}` |
@@ -1142,7 +1158,7 @@ interface DomainEvent<T = unknown> {
 | FR-18 | `POST /moderation/actions`, `GET /moderation/actions` |
 | FR-20 | `GET /buildings/{id}/floors`, `GET /floors/{id}/rooms` |
 | FR-08, FR-19 | не реализуются в MVP (Won't) — эндпоинтов нет |
-| NFR-03, NFR-04 | health-check `GET /health`, метрики `GET /metrics` (внутренняя сеть) |
+| NFR-03, NFR-04 | health-check `GET /health`, готовность `GET /health/ready`, метрики `GET /metrics` (внутренняя сеть) |
 | NFR-05 | TLS, JWT, `423`/`429`, аудит-лог `GET /moderation/actions` |
 
 ---
@@ -1249,17 +1265,17 @@ interface DomainEvent<T = unknown> {
 **Контекст:** Карта — центральный элемент продукта. Нужны две подложки (схема и спутник), кластеризация меток и первичная отрисовка ≤ 2 с при 4G (FR-05, Must); поиск корпуса или аудитории с автодополнением после 3 символов и ответом ≤ 500 мс (FR-06); планы этажей с номерами аудиторий и переключением этажа ≤ 1 с (FR-20, Must). Аудитория — студенты вузов РФ, бюджет MVP близок к нулю, а персональные данные должны размещаться в РФ (NFR-05). Дополнительно нужна возможность не зависеть от платного API и при росте развернуть тайловый сервер самостоятельно. Мобильное приложение обязано укладываться в холодный старт ≤ 3 с, 50 fps при 500 метках и память ≤ 300 МБ (NFR-01, NFR-02).
 
 **Рассмотренные альтернативы:**
-1. **OpenStreetMap + Leaflet** — свободные растровые тайлы и открытая JS-библиотека без API-ключей и лицензионных платежей; можно self-host тайлы и подключить плагины кластеризации; но при росте нужен свой тайловый сервер, качество покрытия в РФ неравномерно, а у Nominatim есть лимиты.
+1. **OpenStreetMap + Leaflet** — свободные растровые тайлы и открытая JS-библиотека без API-ключей и лицензионных платежей; можно self-host тайлы и подключить плагины кластеризации; но при росте нужен свой тайловый сервер, качество покрытия в РФ неравномерно.
 2. **MapLibre GL + OSM/векторные тайлы** — открытый стек и векторная отрисовка, но сложнее инфраструктура тайлов и стилей, выше порог входа для команды MVP.
 3. **Яндекс.Карты JS API** — привычное покрытие РФ, геокодер и поиск, кластеризация, бесплатный тариф для некоммерческого проекта с лимитами; но зависимость от вендора, платные лимиты и WebView на мобильных.
 4. **2GIS API** — качественные данные по РФ, но платный доступ и отсутствие инструментов для собственных планов этажей.
 5. **Mapbox** — гибкий платный сервис; **MazeMap / Mappedin** — сильная indoor-навигация, но дорогие enterprise-контракты и зарубежный вендор.
 
-**Принятое решение:** Используем OpenStreetMap как источник тайлов и Leaflet как клиентскую библиотеку карты — на вебе и внутри WebView на мобильных. Это заменяет предварительный выбор Яндекс.Карт из `lab1.md`. Собственные геоданные — контуры корпусов, этажи, аудитории и POI — храним в PostGIS и отдаём через `/buildings`, `/floors`, `/rooms`, `/pois` с `ETag`-кэшированием. Кластеризация — `leaflet.markercluster`; вторая подложка — свободный спутниковый слой Sentinel-2 cloudless (EOX) с атрибуцией, при ограничениях покрытия заменяется собственным растровым тайлсетом. Этажные планы — отдельный слой: изображение или SVG из S3 (`plan_url`) накладывается поверх контура здания, аудитории позиционируются по координатам и находятся через общий поиск. Для геокодинга используем Nominatim с обязательной атрибуцией; поиск по объектам кампуса выполняем по собственной таблице, не отправляя запросы во внешний сервис. На старте — публичный тайловый сервер OSM с соблюдением usage policy; при росте трафика переносим тайлы на собственный сервер (например, TileServer GL) без изменения клиентского кода.
+**Принятое решение:** Используем OpenStreetMap как источник тайлов и Leaflet как клиентскую библиотеку карты — на вебе и внутри WebView на мобильных. Это заменяет предварительный выбор Яндекс.Карт из `lab1.md`. Собственные геоданные — контуры корпусов, этажи, аудитории и POI — храним в PostGIS и отдаём через `/buildings`, `/floors`, `/rooms`, `/pois` с `ETag`-кэшированием. Кластеризация — `leaflet.markercluster`; вторая подложка — свободный спутниковый слой Sentinel-2 cloudless (EOX) с атрибуцией, при ограничениях покрытия заменяется собственным растровым тайлсетом. Этажные планы — отдельный слой: изображение или SVG из локального хранилища бэкенда (`plan_url`) накладывается поверх контура здания, аудитории позиционируются по координатам и находятся через общий поиск. Внешний геокодер не используем: поиск по объектам кампуса выполняем по собственной таблице с помощью PostGIS и `pg_trgm`. На старте — публичный тайловый сервер OSM с соблюдением usage policy; при росте трафика переносим тайлы на собственный сервер (например, TileServer GL) без изменения клиентского кода.
 
 **Последствия:**
 - **Упрощается:** отсутствие платежей и API-ключей, открытые стандарты, единый стек карты для веба и мобильных, возможность self-host, контроль над геоданными и этажными планами, плагины Leaflet для кластеризации и слоёв.
-- **Усложняется:** поддержка тайлового сервера и канала трафика, настройка Nominatim и соблюдение его политики, самостоятельная поддержка поискового индекса, производительность WebView на слабых устройствах, кэширование и инвалидация геоданных.
-- **Риски:** лимиты публичного тайлового сервера OSM и необходимость собственной инфраструктуры при росте; неравномерное покрытие и качество данных OSM в отдельных районах; Nominatim может ограничить частоту запросов — нужен fallback на локальный поиск; WebView может не уложиться в 50 fps и лимит памяти (NFR-01, NFR-02); indoor-маршруты (FR-08 — Won't) не закрываются ни OSM, ни Leaflet.
+- **Усложняется:** поддержка тайлового сервера и канала трафика, самостоятельная поддержка поискового индекса, производительность WebView на слабых устройствах, кэширование и инвалидация геоданных.
+- **Риски:** лимиты публичного тайлового сервера OSM и необходимость собственной инфраструктуры при росте; неравномерное покрытие и качество данных OSM в отдельных районах; WebView может не уложиться в 50 fps и лимит памяти (NFR-01, NFR-02); indoor-маршруты (FR-08 — Won't) не закрываются ни OSM, ни Leaflet.
 
-**Роль агента:** Агент изначально рекомендовал Яндекс.Карты или Mapbox и оценивал OSM как «бесплатно, но сложно». Мы попросили сравнить совокупную стоимость владения и возможность полностью отказаться от платных сервисов; после этого агент подтвердил, что OSM + Leaflet — самый дешёвый и открытый вариант, но предупредил о лимитах публичного тайлового сервера и Nominatim. Мы самостоятельно выбрали Leaflet вместо MapLibre из-за простоты MVP, добавили self-host тайлов как путь роста и оставили собственный слой этажных планов, так как ни один из вариантов не закрывает FR-20 из коробки.
+**Роль агента:** Агент изначально рекомендовал Яндекс.Карты или Mapbox и оценивал OSM как «бесплатно, но сложно». Мы попросили сравнить совокупную стоимость владения и возможность полностью отказаться от платных сервисов; после этого агент подтвердил, что OSM + Leaflet — самый дешёвый и открытый вариант, но предупредил о лимитах публичного тайлового сервера. Мы самостоятельно выбрали Leaflet вместо MapLibre из-за простоты MVP, добавили self-host тайлов как путь роста и оставили собственный слой этажных планов, так как ни один из вариантов не закрывает FR-20 из коробки.
