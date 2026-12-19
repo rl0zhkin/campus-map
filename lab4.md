@@ -61,11 +61,12 @@ class WsRealtimeSocket implements PingCapableSocket {
 
 ---
 
-## 2. Стратегия (Strategy)
+## 2. Нулевой объект (Null object)
 
 **Файл:** `campus-map/packages/backend/src/modules/acc/auth/captcha-verifier.ts`
 
-Есть интерфейс `CaptchaVerifier` и его реализация `PassThroughCaptchaVerifier` (заглушка для MVP). Провайдер выбирается в NestJS через `useClass` в `auth.module.ts`, а `AuthService` получает его по токену `CAPTCHA_VERIFIER`.
+Есть интерфейс `CaptchaVerifier` и его реализация `PassThroughCaptchaVerifier` (заглушка для MVP),
+которая просто принимает любой непустой токен, не показывая пользователю реальную капчу.
 
 ```ts
 export const CAPTCHA_VERIFIER = Symbol('CAPTCHA_VERIFIER');
@@ -86,7 +87,7 @@ export class PassThroughCaptchaVerifier implements CaptchaVerifier {
 }
 ```
 
-**Что даёт:** алгоритм проверки капчи отделён от логики входа и регистрации. Для production достаточно написать новый класс с интерфейсом `CaptchaVerifier` и подменить его в `auth.module.ts` — код `AuthService` менять не нужно. В тестах легко подставить свою проверку.
+**Что даёт:** Для production достаточно написать новый класс с интерфейсом `CaptchaVerifier` и подменить его в `auth.module.ts` — код `AuthService` менять не нужно.
 
 ---
 
