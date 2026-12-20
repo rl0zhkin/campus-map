@@ -1,6 +1,8 @@
-# Лабораторная работа 3. Паттерны GoF в коде Campus Map
+# Лабораторная работа 3
 
-## 1. Адаптер (Adapter)
+## Паттерны GoF в коде
+
+### 1. Адаптер (Adapter)
 
 **Файл:** `campus-map/packages/backend/src/modules/rt/realtime.gateway.ts`
 
@@ -55,9 +57,7 @@ class WsRealtimeSocket implements PingCapableSocket {
 
 **Что даёт:** шлюз `RealtimeGatewayService` работает только с интерфейсом `RealtimeSocket` и не зависит от библиотеки `ws`. В тестах можно подставить простой фейковый сокет без реального WebSocket. Сменить транспорт (например, на другую библиотеку) можно в одном месте — в адаптере.
 
----
-
-## 2. Нулевой объект (Null object)
+### 2. Нулевой объект (Null object)
 
 **Файл:** `campus-map/packages/backend/src/modules/acc/auth/captcha-verifier.ts`
 
@@ -85,9 +85,7 @@ export class PassThroughCaptchaVerifier implements CaptchaVerifier {
 
 **Что даёт:** Для production достаточно написать новый класс с интерфейсом `CaptchaVerifier` и подменить его в `auth.module.ts` — код `AuthService` менять не нужно.
 
----
-
-## 3. Наблюдатель (Observer)
+### 3. Наблюдатель (Observer)
 
 **Файл:** `campus-map/packages/backend/src/modules/rt/realtime.gateway.ts`
 
@@ -117,11 +115,9 @@ private deliverEvent(event: DomainEvent): void {
 
 **Что даёт:** сервисы, которые создают метки, комментарии и другие события, не знают о WebSocket-клиентах. Они только публикуют событие в `RealtimeService`. Шлюз сам получает его по подписке и доставляет в нужные комнаты (`map:*`, `marker:*`, `user:*`). Отписка хранится в `this.unsubscribe` и вызывается при остановке модуля (`onModuleDestroy`), поэтому нет утечек подписок.
 
----
-
 ## Диаграммы последовательности
 
-### 1. Вход пользователя с проверкой капчи (паттерн Стратегия)
+### 1. Вход пользователя с проверкой капчи
 
 Показан `POST /api/v1/auth/login`. Если с одного IP слишком много попыток, `AuthService` вызывает `CaptchaVerifier.verify()`. Сейчас это `PassThroughCaptchaVerifier`, в production его можно заменить другой реализацией.
 
@@ -190,7 +186,7 @@ sequenceDiagram
     Controller-->>Client: 200 AuthResult
 ```
 
-### 2. Создание метки и рассылка события по WebSocket (паттерны Наблюдатель и Адаптер)
+### 2. Создание метки и рассылка события по WebSocket
 
 Показан `POST /api/v1/markers`. `MarkersService` сохраняет метку и публикует событие `marker.created` в `RealtimeService`. Шлюз `RealtimeGatewayService` получает событие по подписке и отправляет его клиентам через адаптер `WsRealtimeSocket`.
 
@@ -237,8 +233,6 @@ sequenceDiagram
         Socket->>WS: ws.send(data)
     end
 ```
-
----
 
 ## Примеры модульных тестов (15)
 

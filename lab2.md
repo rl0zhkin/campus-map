@@ -1,3 +1,5 @@
+# Лабораторная работа 2
+
 ## Структурная схема
 
 ```plantuml
@@ -1160,8 +1162,6 @@ interface DomainEvent<T = unknown> {
 | FR-08, FR-19 | не реализуются в MVP (Won't) — эндпоинтов нет |
 | NFR-03, NFR-04 | health-check `GET /health`, готовность `GET /health/ready`, метрики `GET /metrics` (внутренняя сеть) |
 | NFR-05 | TLS, JWT, `423`/`429`, аудит-лог `GET /moderation/actions` |
-
----
 
 ## Архитектурные решения (ADR)
 
